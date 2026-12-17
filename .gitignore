@@ -30,3 +30,7 @@ erl_crash.dump
 /priv/xcodegen/liberlang*.xcframework/
 /priv/android_sample/erlang-libs/
 /priv/android_sample/app/src/main/assets/*.zip
+
+# Local Python bytecode caches
+__pycache__/
+*.py[cod]
