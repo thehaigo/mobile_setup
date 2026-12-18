@@ -39,6 +39,7 @@ class Bridge {
     var webViewRecoverySucceeded: (() -> Void)?
     let home: URL
     var lastURL: URL?
+    private var lastBridgeEndpoint: URL?
     static public var instance: Bridge?
     var erlangStarted = false
     private var isReinitializing = false
@@ -74,7 +75,19 @@ class Bridge {
     }
 
     func setURL(url: String) {
-        lastURL = normalizedURL(URL(string: url))
+        let endpoint = normalizedURL(URL(string: url))
+        if recoveryGate.shouldKeepCurrentDocument(
+            reconnecting: isReinitializing && !appWasSuspended,
+            announcedEndpoint: endpoint,
+            previousEndpoint: lastBridgeEndpoint,
+            currentDocument: normalizedURL(webview?.webview.webview.url)
+        ) {
+            lifecycleLogger.info("event=bridge_duplicate_endpoint_kept_document")
+            return
+        }
+
+        lastBridgeEndpoint = endpoint
+        lastURL = endpoint
         DesktopStartupTimeline.mark(.endpointURLReceived)
         loadURL()
     }
@@ -1099,7 +1112,9 @@ class ServerConnection {
     }
 
     private func setupReceive() {
+        guard isActive else { return }
         connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { (header, _, isComplete, error) in
+            guard self.isActive else { return }
             if let error {
                 self.connectionDidFail(error: error)
                 return
@@ -1116,6 +1131,8 @@ class ServerConnection {
             }
 
             self.connection.receive(minimumIncompleteLength: length, maximumLength: length) { (body, _, isComplete, error) in
+                // Cancellation may leave an already queued callback from the previous bridge.
+                guard self.isActive else { return }
                 if let error {
                     self.connectionDidFail(error: error)
                     return
@@ -1125,7 +1142,7 @@ class ServerConnection {
                     return
                 }
                 self.handleFrame(body)
-                if self.isActive { self.setupReceive() }
+                self.setupReceive()
             }
         }
     }

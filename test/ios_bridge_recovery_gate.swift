@@ -7,7 +7,29 @@ struct BridgeRecoveryGateTests {
         testRebackgroundRejectsPendingNavigation()
         testNavigationCompletionRequiresCurrentWebViewAndNavigation()
         testNavigationFailuresStopAfterConfiguredRetries()
-        print("BridgeRecoveryGate: 4 scenarios passed")
+        testDuplicateEndpointDuringReconnect()
+        print("BridgeRecoveryGate: 5 scenarios passed")
+    }
+
+    private static func testDuplicateEndpointDuringReconnect() {
+        var gate = BridgeRecoveryGate()
+        let endpoint = URL(string: "http://127.0.0.1:4000/")!
+        let document = URL(string: "http://127.0.0.1:4000/baseline/recovery")!
+        let changed = URL(string: "http://127.0.0.1:4001/")!
+        let otherRoute = URL(string: "http://127.0.0.1:4000/settings")!
+        func keep(_ reconnecting: Bool, _ announced: URL?, _ previous: URL?, _ current: URL?) -> Bool {
+            gate.shouldKeepCurrentDocument(reconnecting: reconnecting, announcedEndpoint: announced,
+                                           previousEndpoint: previous, currentDocument: current)
+        }
+        precondition(keep(true, endpoint, endpoint, document))
+        precondition(!keep(false, endpoint, endpoint, document))
+        precondition(!keep(true, changed, endpoint, document))
+        precondition(!keep(true, otherRoute, endpoint, document))
+        precondition(!keep(true, endpoint, nil, document))
+        precondition(!keep(true, endpoint, endpoint, nil))
+        precondition(!keep(true, endpoint, endpoint, changed))
+        _ = gate.queueNavigation(reason: "explicit fallback", generation: gate.generation)
+        precondition(!keep(true, endpoint, endpoint, document))
     }
 
     private static func testRapidInactiveActiveInvalidatesOlderAttempts() {

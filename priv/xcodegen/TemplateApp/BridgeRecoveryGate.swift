@@ -30,6 +30,20 @@ struct BridgeRecoveryGate {
         return pendingNavigation?.webViewID == nil || pendingNavigation?.webViewID == webViewID
     }
 
+    func shouldKeepCurrentDocument(
+        reconnecting: Bool,
+        announcedEndpoint: URL?,
+        previousEndpoint: URL?,
+        currentDocument: URL?
+    ) -> Bool {
+        guard reconnecting, pendingNavigation == nil,
+              let announcedEndpoint, previousEndpoint == announcedEndpoint,
+              let currentDocument, let host = announcedEndpoint.host else { return false }
+        return currentDocument.scheme == announcedEndpoint.scheme &&
+            currentDocument.host == host &&
+            currentDocument.port == announcedEndpoint.port
+    }
+
     mutating func queueNavigation(
         reason: String,
         generation candidate: UUID,
