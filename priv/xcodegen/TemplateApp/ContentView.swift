@@ -14,7 +14,17 @@ struct ContentView: View {
     @State private var bridge: Bridge?
     @State private var canRetryRecovery = false
     @State private var didLaunch = false
+    @State private var initialEndpointUnavailable = false
+    @State private var terminalStartupFailure = false
     @State private var webviewIdentity = UUID()
+
+    private func reportInitialEndpointFailure() {
+        guard !isActive, !terminalStartupFailure, !initialEndpointUnavailable else { return }
+        initialEndpointUnavailable = true
+        canRetryRecovery = false
+        errorMessage = "The local server did not become ready. Close and reopen the app."
+        bridge?.logInitialEndpointFailure()
+    }
 
     private func bindWebView(_ bridge: Bridge) {
         DesktopStartupTimeline.mark(.webViewControllerConstructionStarted)
@@ -22,7 +32,11 @@ struct ContentView: View {
         DesktopStartupTimeline.mark(.webViewControllerConstructed)
         wv.webview.onFinish { target, navigation in
             DispatchQueue.main.async {
-                guard bridge.isCurrentWebView(target) else { return }
+                guard bridge.isCurrentWebView(target), !self.terminalStartupFailure else { return }
+                if self.initialEndpointUnavailable {
+                    self.initialEndpointUnavailable = false
+                    self.errorMessage = nil
+                }
                 DesktopStartupTimeline.mark(.webviewNavigationFinished)
                 self.isActive = true
                 bridge.webViewDidFinishNavigation(webView: target, navigation: navigation)
@@ -30,6 +44,9 @@ struct ContentView: View {
         }
         wv.webview.onFail { target, navigation, error in
             DispatchQueue.main.async {
+                if bridge.isCurrentWebView(target), (error as NSError).code != NSURLErrorCancelled {
+                    self.reportInitialEndpointFailure()
+                }
                 bridge.webViewDidFailNavigation(webView: target, navigation: navigation, error: error)
             }
         }
@@ -43,7 +60,11 @@ struct ContentView: View {
             bridge?.allowsRendererNavigation(to: url) ?? false
         }
         wv.webview.allowRendererResponse = { [weak bridge] response in
-            bridge?.allowsRendererResponse(response) ?? false
+            if !self.isActive, let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                self.reportInitialEndpointFailure()
+                return false
+            }
+            return bridge?.allowsRendererResponse(response) ?? false
         }
         self.webviewIdentity = UUID()
         self.webview = wv
@@ -60,6 +81,7 @@ struct ContentView: View {
                     Text(canRetryRecovery ? "Connection interrupted" : "Failed to start")
                         .font(.headline)
                     Text(error)
+                        .accessibilityIdentifier(canRetryRecovery ? "renderer-recovery-message" : "startup-failure-message")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -104,16 +126,35 @@ struct ContentView: View {
             }
             DesktopStartupTimeline.mark(.bridgeInitializationCompleted)
 
+            bridge.startupFailed = {
+                guard !self.isActive else { return }
+                self.terminalStartupFailure = true
+                self.initialEndpointUnavailable = false
+                self.canRetryRecovery = false
+                self.errorMessage = "The app runtime could not start. Close and reopen the app."
+            }
             bridge.webViewRecoveryFailed = { message in
+                guard !self.terminalStartupFailure else { return }
+                guard self.isActive else {
+                    self.reportInitialEndpointFailure()
+                    return
+                }
                 self.errorMessage = message
                 self.canRetryRecovery = true
             }
             bridge.webViewRecoverySucceeded = {
+                guard !self.terminalStartupFailure else { return }
+                self.initialEndpointUnavailable = false
                 self.errorMessage = nil
                 self.canRetryRecovery = false
                 self.isActive = true
             }
             self.bridge = bridge
+            // A missing first page is not evidence of a renderer crash.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                guard !self.isActive, self.errorMessage == nil else { return }
+                self.reportInitialEndpointFailure()
+            }
 
             DesktopStartupTimeline.mark(.appExtractionDispatchRequested)
             DispatchQueue.global(qos: .userInitiated).async {

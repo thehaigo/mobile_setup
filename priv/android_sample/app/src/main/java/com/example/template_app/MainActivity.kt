@@ -28,6 +28,11 @@ class MainActivity : AppCompatActivity() {
     private var rendererState = RendererState.HEALTHY
     private var lastRenderedRoute: String? = null
     private var retryDialog: AlertDialog? = null
+    private var startupDialog: AlertDialog? = null
+    private var initialPageLoaded = false
+    private var startupFailed = false
+    private var initialRequestFailed = false
+    private var initialEndpointUnavailable = false
 
     private val filePicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -44,14 +49,29 @@ class MainActivity : AppCompatActivity() {
         webLayout = initial.layoutParams
         splash = findViewById(R.id.splash)
         configureClient(initial)
-        bridge = Bridge(this, initial) { intent -> filePicker.launch(intent) }
+        try {
+            bridge = Bridge(
+                this, initial,
+                launchPicker = { intent -> filePicker.launch(intent) },
+                onStartupFailure = ::reportStartupFailure
+            )
+        } catch (_: Exception) {
+            reportStartupFailure()
+        }
+        splash.postDelayed({
+            if (!initialPageLoaded && !startupFailed && rendererState == RendererState.HEALTHY) {
+                reportInitialEndpointFailure()
+            }
+        }, 30_000L)
     }
 
     private fun configureClient(web: WebView) {
         web.webViewClient = object : WebViewClient() {
             private var fullLoadPending = false
+            private var lastMainFrameFailed = false
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 fullLoadPending = true
+                lastMainFrameFailed = false
                 if (view === webView) bridge.onMainFrameNavigation(view)
             }
 
@@ -68,18 +88,33 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
                     fullLoadPending = false
-                    failRestoreIfCurrent(view)
+                    markMainFrameFailed(view)
                 }
             }
 
             override fun onReceivedHttpError(
                 view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse
             ) {
-                if (request.isForMainFrame) failRestoreIfCurrent(view)
+                if (request.isForMainFrame) markMainFrameFailed(view)
+            }
+
+            private fun markMainFrameFailed(view: WebView) {
+                if (view !== webView) return
+                lastMainFrameFailed = true
+                if (rendererState == RendererState.HEALTHY && !initialPageLoaded) {
+                    // WebView may report the HTTP error before onPageStarted, so
+                    // do not let a later finish mark this launch as healthy.
+                    initialRequestFailed = true
+                    reportInitialEndpointFailure()
+                } else {
+                    failRestoreIfCurrent(view)
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (view !== webView || rendererState == RendererState.FAILED || view.url != url) return
+                if (!::bridge.isInitialized || startupFailed || initialRequestFailed ||
+                    lastMainFrameFailed || view !== webView ||
+                    rendererState == RendererState.FAILED || view.url != url) return
                 fullLoadPending = false
                 val route = bridge.renderedRoute(url)
                 if (rendererState == RendererState.RESTORING) {
@@ -90,6 +125,11 @@ class MainActivity : AppCompatActivity() {
                     rendererState = RendererState.HEALTHY
                     bridge.rendererRestored()
                     Log.i("Bridge", "event=web_renderer_recovered")
+                }
+                if (route != null) {
+                    initialPageLoaded = true
+                    initialEndpointUnavailable = false
+                    startupDialog?.dismiss()
                 }
                 lastRenderedRoute = route
                 if (view.visibility != View.VISIBLE) {
@@ -105,6 +145,10 @@ class MainActivity : AppCompatActivity() {
                 val faultDuringRestore = rendererState == RendererState.RESTORING ||
                     rendererState == RendererState.FAILED
                 disposeWebView(view)
+                if (!::bridge.isInitialized || startupFailed) {
+                    reportStartupFailure()
+                    return true
+                }
                 if (faultDuringRestore) {
                     rendererState = RendererState.FAILED
                     showRendererRetry()
@@ -118,7 +162,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun disposeWebView(view: WebView) {
-        bridge.detachRenderer(view)
+        if (::bridge.isInitialized) bridge.detachRenderer(view)
         webView = null
         webParent.removeView(view)
         view.destroy()
@@ -167,9 +211,36 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun reportInitialEndpointFailure() {
+        if (initialPageLoaded || startupFailed || initialEndpointUnavailable) return
+        initialEndpointUnavailable = true
+        Log.e("BridgeLifecycle", "event=initial_endpoint_unavailable")
+        showStartupFailure()
+    }
+
+    private fun reportStartupFailure() {
+        if (initialPageLoaded || isFinishing || isDestroyed) return
+        startupFailed = true
+        showStartupFailure()
+    }
+
+    private fun showStartupFailure() {
+        if (!foreground || isFinishing || isDestroyed || startupDialog?.isShowing == true) return
+        startupDialog = AlertDialog.Builder(this)
+            .setTitle("Failed to start")
+            .setMessage(
+                if (startupFailed) "The app runtime could not start. Close and reopen the app."
+                else "The local server did not become ready. Close and reopen the app."
+            )
+            .setCancelable(false)
+            .show()
+    }
+
     override fun onStop() {
         super.onStop()
         foreground = false
+        startupDialog?.dismiss()
+        startupDialog = null
         retryDialog?.dismiss()
         retryDialog = null
         if (::bridge.isInitialized) bridge.suspendWebSocket()
@@ -178,7 +249,8 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         foreground = true
-        if (!::bridge.isInitialized) return
+        if (startupFailed || initialEndpointUnavailable) showStartupFailure()
+        if (!::bridge.isInitialized || startupFailed) return
         when (rendererState) {
             RendererState.HEALTHY -> bridge.reconnectWebSocket()
             RendererState.DEFERRED -> restoreRenderer()
@@ -188,6 +260,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        startupDialog?.dismiss()
         retryDialog?.dismiss()
         if (::bridge.isInitialized) bridge.dispose()
         super.onDestroy()

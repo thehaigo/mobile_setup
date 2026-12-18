@@ -19,8 +19,7 @@ s.sub!("    private var foreground = false", <<~KT.lines.map { |line| "    " + l
         }
     }
 KT
-s.sub!("        bridge = Bridge(this, initial) { intent -> filePicker.launch(intent) }", <<~KT.lines.map { |line| "        " + line }.join.chomp)
-    bridge = Bridge(this, initial) { intent -> filePicker.launch(intent) }
+s.sub!("        splash.postDelayed({", <<~KT.lines.map { |line| "        " + line }.join + "        splash.postDelayed({")
     if (android.os.Build.VERSION.SDK_INT >= 33) {
         registerReceiver(ms12Fault, android.content.IntentFilter("com.example.msbaseline.MS12_TERMINATE"),
             android.content.Context.RECEIVER_EXPORTED)

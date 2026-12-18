@@ -83,7 +83,8 @@ defmodule MobileSetup.IosTemplateTest do
       |> Path.join("xcodegen/TemplateApp/ContentView.swift")
       |> File.read!()
 
-    assert template =~ "guard bridge.isCurrentWebView(target) else { return }"
+    assert template =~
+             "guard bridge.isCurrentWebView(target), !self.terminalStartupFailure else { return }"
 
     assert template =~
              "bridge.webViewDidFinishNavigation(webView: target, navigation: navigation)"
@@ -91,7 +92,7 @@ defmodule MobileSetup.IosTemplateTest do
     assert template =~
              "bridge.webViewDidFailNavigation(webView: target, navigation: navigation, error: error)"
 
-    assert template =~ "guard bridge.isCurrentWebView(target) else { return }"
+    assert template =~ "http.statusCode >= 400"
   end
 
   test "recreated WebViews receive a new SwiftUI identity" do

@@ -35,7 +35,8 @@ import androidx.core.net.toUri
 class Bridge(
     private val activity: ComponentActivity,
     webview: WebView,
-    private val launchPicker: (Intent) -> Unit
+    private val launchPicker: (Intent) -> Unit,
+    private val onStartupFailure: () -> Unit
 ) {
     private var currentWebView: WebView? = null
     private var rendererRecovery = false
@@ -106,97 +107,98 @@ class Bridge(
         val runtime = "desktop-runtime-$prefix"
 
         thread(start = true) {
-            val packageInfo = applicationContext.packageManager
-                .getPackageInfo(applicationContext.packageName, 0)
-
-            val nativeDir = packageInfo.applicationInfo?.nativeLibraryDir
-            val lastUpdateTime = (packageInfo.lastUpdateTime / 1000).toString()
-
-            val releaseDir = applicationContext.filesDir.absolutePath + "/app"
-            val doneFile = File("$releaseDir/done")
-
-            // Delete old build if new is installed
-            if (doneFile.exists() && doneFile.readText() != lastUpdateTime) {
-                File(releaseDir).deleteRecursively()
+            try {
+                startRuntime(prefix, runtime)
+            } catch (error: Exception) {
+                Log.e("BridgeLifecycle", "event=runtime_startup_failed type=${error.javaClass.simpleName}")
+                activity.runOnUiThread { onStartupFailure() }
+            } catch (error: UnsatisfiedLinkError) {
+                Log.e("BridgeLifecycle", "event=runtime_startup_failed type=UnsatisfiedLinkError")
+                activity.runOnUiThread { onStartupFailure() }
             }
+        }
+    }
 
-            // Cleaning deprecated build-xxx folders
-            applicationContext.filesDir.list()
-                ?.filter { it.startsWith("build-") }
-                ?.forEach { File(applicationContext.filesDir, it).deleteRecursively() }
-
-            val binDir = "$releaseDir/bin"
-
-            Os.setenv("UPDATE_DIR", "$releaseDir/update/", false)
-            Os.setenv("BINDIR", binDir, false)
-            if (nativeDir != null) {
-                val beamLibrary = "$nativeDir/liberlang.so"
-                Os.setenv("LIBERLANG", beamLibrary, false)
-                Os.setenv("RUSTLER_BEAM_LIBRARY_PATH", beamLibrary, false)
-            }
-
-            if (!doneFile.exists()) {
-                File(binDir).mkdirs()
-                if (unpackAsset(releaseDir, "app") && unpackAsset(releaseDir, runtime)) {
-                    File("$releaseDir/lib").list()
-                        ?.forEach { lib ->
-                            val parts = lib.split("-")
-                            val name = parts[0]
-                            val nif = "desktop-nif-$prefix-$name"
-                            unpackAsset("$releaseDir/lib/$lib/priv", nif)
-                        }
-
-                    doneFile.writeText(lastUpdateTime)
-                }
-            }
-
-            if (!doneFile.exists()) {
-                Log.e("ERROR", "Failed to extract runtime")
-                throw Exception("Failed to extract runtime")
-            }
-
-            // Creating symlinks for binaries
-            // Re-creating even on relaunch because we can't
-            // be sure of the native libs directory
-            // https://github.com/JeromeDeBretagne/erlanglauncher/issues/2
-            if (nativeDir != null) {
-                File(nativeDir).list()
-                    ?.filter { it.startsWith("lib__") }
-                    ?.forEach { file ->
-                        var name = File(file).name
-                        name = name.substring(5, name.length - 3)
-                        File("$binDir/$name").delete()
-                        Os.symlink("$nativeDir/$file", "$binDir/$name")
+    private fun startRuntime(prefix: String, runtime: String) {
+        val packageInfo = applicationContext.packageManager
+            .getPackageInfo(applicationContext.packageName, 0)
+        val nativeDir = packageInfo.applicationInfo?.nativeLibraryDir
+        val lastUpdateTime = (packageInfo.lastUpdateTime / 1000).toString()
+        val releaseDir = applicationContext.filesDir.absolutePath + "/app"
+        val doneFile = File("$releaseDir/done")
+        // Delete old build if new is installed
+        if (doneFile.exists() && doneFile.readText() != lastUpdateTime) {
+            File(releaseDir).deleteRecursively()
+        }
+        // Cleaning deprecated build-xxx folders
+        applicationContext.filesDir.list()
+            ?.filter { it.startsWith("build-") }
+            ?.forEach { File(applicationContext.filesDir, it).deleteRecursively() }
+        val binDir = "$releaseDir/bin"
+        Os.setenv("UPDATE_DIR", "$releaseDir/update/", false)
+        Os.setenv("BINDIR", binDir, false)
+        if (nativeDir != null) {
+            val beamLibrary = "$nativeDir/liberlang.so"
+            Os.setenv("LIBERLANG", beamLibrary, false)
+            Os.setenv("RUSTLER_BEAM_LIBRARY_PATH", beamLibrary, false)
+        }
+        if (!doneFile.exists()) {
+            File(binDir).mkdirs()
+            if (unpackAsset(releaseDir, "app") && unpackAsset(releaseDir, runtime)) {
+                File("$releaseDir/lib").list()
+                    ?.forEach { lib ->
+                        val parts = lib.split("-")
+                        val name = parts[0]
+                        val nif = "desktop-nif-$prefix-$name"
+                        unpackAsset("$releaseDir/lib/$lib/priv", nif)
                     }
+                doneFile.writeText(lastUpdateTime)
             }
-
-            var logdir = applicationContext.getExternalFilesDir("")?.path
-            if (logdir == null) {
-                logdir = applicationContext.filesDir.absolutePath
-            }
-            Os.setenv("LOG_DIR", logdir!!, true)
-            Log.d("ERLANG", "Starting beam...")
-            val runtimeConfig = applicationContext.assets.open("desktop_runtime.conf").use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (output.size() + count > 4096) {
-                        throw IllegalStateException("desktop_runtime.conf exceeds 4096 bytes")
-                    }
-                    output.write(buffer, 0, count)
+        }
+        if (!doneFile.exists()) {
+            Log.e("ERROR", "Failed to extract runtime")
+            throw Exception("Failed to extract runtime")
+        }
+        // Creating symlinks for binaries
+        // Re-creating even on relaunch because we can't
+        // be sure of the native libs directory
+        // https://github.com/JeromeDeBretagne/erlanglauncher/issues/2
+        if (nativeDir != null) {
+            File(nativeDir).list()
+                ?.filter { it.startsWith("lib__") }
+                ?.forEach { file ->
+                    var name = File(file).name
+                    name = name.substring(5, name.length - 3)
+                    File("$binDir/$name").delete()
+                    Os.symlink("$nativeDir/$file", "$binDir/$name")
                 }
-                output.toByteArray().toString(Charsets.UTF_8)
-            }
-            val ret = startErlang(releaseDir, logdir, runtimeConfig)
-            Log.d("ERLANG", ret)
-            if (ret != "ok") {
-                if (ret.startsWith("runtime_config_error:")) {
-                    Log.e("BridgeLifecycle", "event=runtime_config_rejected")
+        }
+        var logdir = applicationContext.getExternalFilesDir("")?.path
+        if (logdir == null) {
+            logdir = applicationContext.filesDir.absolutePath
+        }
+        Os.setenv("LOG_DIR", logdir!!, true)
+        Log.d("ERLANG", "Starting beam...")
+        val runtimeConfig = applicationContext.assets.open("desktop_runtime.conf").use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > 4096) {
+                    throw IllegalStateException("desktop_runtime.conf exceeds 4096 bytes")
                 }
-                throw Exception(ret)
+                output.write(buffer, 0, count)
             }
+            output.toByteArray().toString(Charsets.UTF_8)
+        }
+        val ret = startErlang(releaseDir, logdir, runtimeConfig)
+        Log.d("ERLANG", ret)
+        if (ret != "ok") {
+            if (ret.startsWith("runtime_config_error:")) {
+                Log.e("BridgeLifecycle", "event=runtime_config_rejected")
+            }
+            throw Exception(ret)
         }
     }
 

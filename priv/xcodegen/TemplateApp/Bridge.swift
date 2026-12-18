@@ -43,6 +43,7 @@ class Bridge {
 
     var webview: WebViewController?
     var listener: NWListener?
+    var startupFailed: (() -> Void)?
     var webViewRecoveryFailed: ((String) -> Void)?
     var webViewRecoverySucceeded: (() -> Void)?
     let home: URL
@@ -237,6 +238,10 @@ class Bridge {
         try rc.write(to: inet_rc, atomically: true, encoding: .utf8)
     }
 
+    func logInitialEndpointFailure() {
+        lifecycleLogger.error("event=initial_endpoint_unavailable")
+    }
+
     func setupListener() {
         if listener != nil {
             print("Bridge: setupListener skipped — listener already exists")
@@ -266,6 +271,7 @@ class Bridge {
             listener = l
         } catch {
             print("Bridge: failed to create TCP listener: \(error)")
+            if !erlangStarted { startupFailed?() }
         }
     }
 
@@ -1107,6 +1113,7 @@ class Bridge {
 
             guard let portValue = listener?.port?.rawValue else {
                 print("Bridge: ERROR — listener port is nil, cannot start Erlang")
+                startupFailed?()
                 return
             }
 
@@ -1134,6 +1141,9 @@ class Bridge {
             } else if result.hasPrefix("runtime_config_error:") {
                 lifecycleLogger.error("event=runtime_config_rejected")
                 print("Bridge: runtime configuration rejected: " + result)
+                startupFailed?()
+            } else if result != "ok" {
+                startupFailed?()
             }
 
             lifecycleLogger.info("event=beam_start_returned")
@@ -1141,6 +1151,7 @@ class Bridge {
 
         case .failed(let error):
             print("Bridge: server failure: \(error.localizedDescription)")
+            if !erlangStarted { startupFailed?() }
         case .cancelled:
             print("Bridge: server cancelled")
         default:
