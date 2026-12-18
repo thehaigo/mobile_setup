@@ -1,0 +1,6 @@
+map	component	named_live_symbol_bytes
+MsBaseline-LinkMap-normal-arm64.txt	liberlang_core.a	7518461
+MsBaseline-LinkMap-normal-arm64.txt	other-linked-symbols	494620
+MsBaseline-LinkMap-normal-arm64.txt	libswiftCompatibility56.a	4451
+MsBaseline-LinkMap-normal-arm64.txt	libclang_rt.ios.a	1599
+MsBaseline-LinkMap-normal-arm64.txt	liberlang_nif_registry.a	408
