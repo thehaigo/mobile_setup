@@ -128,6 +128,7 @@ defmodule Mix.Tasks.Mobile.Setup.Android do
       "app/src/main/java/com/example/template_app/Bridge.kt",
       "app/src/main/java/com/example/template_app/LiveViewRecovery.kt",
       "app/src/main/java/com/example/template_app/MainActivity.kt",
+      "app/src/main/java/com/example/template_app/RendererRoute.kt",
       "app/src/main/java/com/example/template_app/MobilePluginRegistry.kt",
       "app/src/main/java/com/example/template_app/MobilePlugins.kt",
       "app/src/main/java/com/example/template_app/SafeZipExtractor.kt",

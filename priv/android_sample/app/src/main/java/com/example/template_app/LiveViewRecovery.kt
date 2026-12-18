@@ -68,8 +68,10 @@ internal class LiveViewRecovery(private val activity: Activity) {
         }
     }
 
-    fun dispose(view: WebView, endpoint: String) {
-        suspend(view, endpoint)
+    fun abandonRenderer() = cancelAttempt()
+
+    fun dispose(view: WebView?, endpoint: String) {
+        if (view != null) suspend(view, endpoint) else cancelAttempt()
         scope.cancel()
     }
 

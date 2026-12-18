@@ -8,7 +8,27 @@ struct BridgeRecoveryGateTests {
         testNavigationCompletionRequiresCurrentWebViewAndNavigation()
         testNavigationFailuresStopAfterConfiguredRetries()
         testDuplicateEndpointDuringReconnect()
-        print("BridgeRecoveryGate: 5 scenarios passed")
+        testRendererRestoresOnlyCurrentLocalOrigin()
+        print("BridgeRecoveryGate: 6 scenarios passed")
+    }
+
+    private static func testRendererRestoresOnlyCurrentLocalOrigin() {
+        let endpoint = URL(string: "http://127.0.0.1:4000/")!
+        let rendered = URL(string: "http://127.0.0.1:4000/projects/23?mode=summary")!
+        func recovery(_ raw: String) -> URL? {
+            BridgeRecoveryGate.rendererRecoveryURL(endpoint: endpoint, lastRenderedURL: URL(string: raw))
+        }
+        precondition(recovery(rendered.absoluteString) == rendered)
+        precondition(recovery("http://127.0.0.1:4001/projects/23") == endpoint)
+        precondition(recovery("https://127.0.0.1:4000/projects/23") == endpoint)
+        precondition(recovery("http://external.example/projects/23") == endpoint)
+        precondition(recovery("http://user@127.0.0.1:4000/projects/23") == endpoint)
+        precondition(recovery("file:///private/example") == endpoint)
+        precondition(BridgeRecoveryGate.rendererRecoveryURL(endpoint: nil, lastRenderedURL: rendered) == nil)
+        precondition(BridgeRecoveryGate.rendererRecoveryURL(
+            endpoint: URL(string: "https://external.example/"),
+            lastRenderedURL: rendered
+        ) == nil)
     }
 
     private static func testDuplicateEndpointDuringReconnect() {

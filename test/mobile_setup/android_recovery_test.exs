@@ -11,7 +11,7 @@ defmodule MobileSetup.AndroidRecoveryTest do
     assert status == 0, output
   end
 
-  test "the Android template cancels recovery and does not automatically reload" do
+  test "ordinary LiveView recovery cancels stale work without automatically rebuilding the renderer" do
     root =
       Path.expand(
         "../../priv/android_sample/app/src/main/java/com/example/template_app",
@@ -22,8 +22,8 @@ defmodule MobileSetup.AndroidRecoveryTest do
     activity = File.read!(Path.join(root, "MainActivity.kt"))
     recovery = File.read!(Path.join(root, "LiveViewRecovery.kt"))
 
-    assert bridge =~ "recovery.detach(webview, lastURL)"
-    assert bridge =~ "recovery.dispose(webview, lastURL)"
+    assert bridge =~ "recovery.detach(view, lastURL)"
+    assert bridge =~ "recovery.dispose(currentWebView.takeUnless { rendererRecovery }, lastURL)"
     assert activity =~ "bridge.onMainFrameNavigation(view)"
     assert recovery =~ "attempt?.cancel()"
     assert recovery =~ "scope.cancel()"

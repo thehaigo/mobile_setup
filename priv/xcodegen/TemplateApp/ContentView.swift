@@ -33,6 +33,18 @@ struct ContentView: View {
                 bridge.webViewDidFailNavigation(webView: target, navigation: navigation, error: error)
             }
         }
+        wv.webview.sameDocumentURLChanged = { [weak bridge] target in
+            bridge?.rememberRenderedRoute(target)
+        }
+        wv.webview.processTerminated = { [weak bridge] target in
+            bridge?.webContentDidTerminate(target)
+        }
+        wv.webview.allowRendererNavigation = { [weak bridge] url in
+            bridge?.allowsRendererNavigation(to: url) ?? false
+        }
+        wv.webview.allowRendererResponse = { [weak bridge] response in
+            bridge?.allowsRendererResponse(response) ?? false
+        }
         self.webviewIdentity = UUID()
         self.webview = wv
         bridge.setWebView(view: wv)
@@ -45,7 +57,7 @@ struct ContentView: View {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.largeTitle)
                         .foregroundColor(.red)
-                    Text("Failed to start")
+                    Text(canRetryRecovery ? "Connection interrupted" : "Failed to start")
                         .font(.headline)
                     Text(error)
                         .font(.caption)
@@ -57,13 +69,13 @@ struct ContentView: View {
                             guard let bridge = self.bridge else { return }
                             self.errorMessage = nil
                             self.canRetryRecovery = false
-                            bridge.forceReconnect()
+                            bridge.retryWebViewRecovery()
                         }
                         .buttonStyle(.borderedProminent)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color("SplashBackground"))
+                .background(Color(uiColor: .systemBackground))
                 .ignoresSafeArea()
             } else if self.isActive, let wv = webview {
                 wv.ignoresSafeArea().id(webviewIdentity)
@@ -121,11 +133,6 @@ struct ContentView: View {
                 DispatchQueue.main.async {
                     DesktopStartupTimeline.mark(.listenerSetupStarted)
                     bridge.setupListener()
-                    bridge.recreateWebView = {
-                        DispatchQueue.main.async {
-                            self.bindWebView(bridge)
-                        }
-                    }
                     self.bindWebView(bridge)
                 }
             }

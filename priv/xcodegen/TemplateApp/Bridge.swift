@@ -26,6 +26,15 @@ enum BridgeError: LocalizedError {
     }
 }
 
+private final class RendererReadinessDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 class Bridge {
     private let lifecycleLogger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "elixir-mobile",
@@ -34,12 +43,20 @@ class Bridge {
 
     var webview: WebViewController?
     var listener: NWListener?
-    var recreateWebView: (() -> Void)?
     var webViewRecoveryFailed: ((String) -> Void)?
     var webViewRecoverySucceeded: (() -> Void)?
     let home: URL
     var lastURL: URL?
     private var lastBridgeEndpoint: URL?
+    private var lastRenderedURL: URL?
+    private enum RendererState {
+        case healthy, waitingForForeground, checkingEndpoint, loading, failed
+    }
+    private var rendererState = RendererState.healthy
+    private var rendererNavigation: WKNavigation?
+    private lazy var rendererReadinessSession = URLSession(
+        configuration: .ephemeral, delegate: RendererReadinessDelegate(), delegateQueue: nil
+    )
     static public var instance: Bridge?
     var erlangStarted = false
     private var isReinitializing = false
@@ -76,7 +93,13 @@ class Bridge {
 
     func setURL(url: String) {
         let endpoint = normalizedURL(URL(string: url))
+        if rendererState != .healthy {
+            // A bridge announcement must not start a competing navigation.
+            lastBridgeEndpoint = endpoint
+            return
+        }
         if recoveryGate.shouldKeepCurrentDocument(
+
             reconnecting: isReinitializing && !appWasSuspended,
             announcedEndpoint: endpoint,
             previousEndpoint: lastBridgeEndpoint,
@@ -257,7 +280,16 @@ class Bridge {
         isReconnectAttemptInProgress = false
         isForceReconnectInProgress = false
         liveViewVerification?.cancel()
-        disconnectWebSocketInWebView()
+        if rendererState == .loading {
+            // Do not launch a second automatic navigation after suspension.
+            rendererNavigation = nil
+            rendererState = .failed
+        } else if rendererState == .checkingEndpoint {
+            // No navigation has been issued yet. Resume the readiness check later.
+            rendererState = .waitingForForeground
+        } else if rendererState == .healthy {
+            disconnectWebSocketInWebView()
+        }
     }
 
     private func cancelWebViewRecoveryScript() {
@@ -297,6 +329,17 @@ class Bridge {
     /// After the TCP connection is re-established and the Elixir-side ranch
     /// listener has been resumed, triggers a LiveView reconnect via JS injection.
     func reinit() {
+        if rendererState != .healthy {
+            appWasSuspended = false
+            backgroundEnteredAt = nil
+            if rendererState == .waitingForForeground {
+                startRendererRecovery()
+            } else if rendererState == .failed {
+                webViewRecoveryFailed?("The web content could not be restored.")
+            }
+            return
+        }
+
         // Skip reinit if Erlang hasn't started yet (initial .active on app launch)
         guard erlangStarted else {
             print("Bridge: reinit skipped — Erlang not started yet")
@@ -423,8 +466,132 @@ class Bridge {
             !appWasSuspended && isCurrentWebView(webView)
     }
 
-    /// Wait for WebView recreation or reload to finish before starting recovery.
+    func rememberRenderedRoute(_ target: WKWebView) {
+        guard rendererState == .healthy, isCurrentWebView(target) else { return }
+        let page = normalizedURL(target.url)
+        let local = BridgeRecoveryGate.rendererRecoveryURL(
+            endpoint: lastBridgeEndpoint, lastRenderedURL: page
+        )
+        if page == local { lastRenderedURL = page }
+    }
+
+    func webContentDidTerminate(_ target: WKWebView) {
+        guard isCurrentWebView(target) else { return }
+        lifecycleLogger.warning("event=webcontent_process_terminated")
+        switch rendererState {
+        case .checkingEndpoint, .waitingForForeground, .failed:
+            return
+        case .loading:
+            failRendererRecovery(stopNavigation: false)
+        case .healthy:
+            recoveryGate.invalidate()
+            liveViewVerification?.cancel()
+            pendingReconnectOnBridgeAccept = false
+            isReinitializing = false
+            isReconnectAttemptInProgress = false
+            isForceReconnectInProgress = false
+            rendererState = .waitingForForeground
+            if !appWasSuspended { startRendererRecovery() }
+        }
+    }
+
+    func allowsRendererNavigation(to url: URL?) -> Bool {
+        guard rendererState != .healthy else { return true }
+        guard rendererState == .loading, let page = normalizedURL(url) else { return false }
+        return BridgeRecoveryGate.rendererRecoveryURL(endpoint: lastBridgeEndpoint, lastRenderedURL: page) == page
+    }
+
+    func allowsRendererResponse(_ response: URLResponse) -> Bool {
+        guard rendererState != .healthy else { return true }
+        guard rendererState == .loading else { return false }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if (200..<300).contains(status) && allowsRendererNavigation(to: response.url) {
+            return true
+        }
+        failRendererRecovery()
+        return false
+    }
+
+    func retryWebViewRecovery() {
+        if rendererState == .failed {
+            rendererState = .waitingForForeground
+            if !appWasSuspended { startRendererRecovery() }
+        } else {
+            forceReconnect()
+        }
+    }
+
+    private func startRendererRecovery() {
+        guard !appWasSuspended, rendererState == .waitingForForeground else { return }
+        guard let endpoint = BridgeRecoveryGate.rendererRecoveryURL(
+            endpoint: lastBridgeEndpoint, lastRenderedURL: nil
+        ), let webViewID = currentWebViewID() else {
+            failRendererRecovery()
+            return
+        }
+        rendererState = .checkingEndpoint
+        let generation = recoveryGate.beginAttempt()
+        if listener == nil { setupListener() }
+        waitForEndpointReady(
+            at: endpoint,
+            generation: generation,
+            webViewID: webViewID,
+            deadline: Date().addingTimeInterval(navigationTimeout),
+            rendererRecovery: true
+        ) { [weak self] ready in
+            guard let self, self.rendererState == .checkingEndpoint else { return }
+            guard ready, self.lastBridgeEndpoint == endpoint,
+                  let route = BridgeRecoveryGate.rendererRecoveryURL(
+                    endpoint: endpoint, lastRenderedURL: self.lastRenderedURL
+                  ) else {
+                self.failRendererRecovery()
+                return
+            }
+            self.rendererState = .loading
+            guard let navigation = self.webview?.loadURL(url: route) else {
+                self.failRendererRecovery()
+                return
+            }
+            self.rendererNavigation = navigation
+            self.lifecycleLogger.info("event=webcontent_reload_started")
+            DispatchQueue.main.asyncAfter(deadline: .now() + self.navigationTimeout) { [weak self] in
+                guard let self, self.recoveryGate.accepts(generation),
+                      self.rendererNavigation === navigation else { return }
+                self.failRendererRecovery()
+            }
+        }
+    }
+
+    private func failRendererRecovery(stopNavigation: Bool = true) {
+        let shouldStop = stopNavigation && rendererState == .loading
+        recoveryGate.invalidate()
+        rendererNavigation = nil
+        rendererState = .failed
+        if shouldStop { webview?.webview.webview.stopLoading() }
+        lifecycleLogger.error("event=webcontent_recovery_failed")
+        if !appWasSuspended {
+            webViewRecoveryFailed?("The web content could not be restored.")
+        }
+    }
+
+    /// Wait for the recovery reload to finish before starting recovery.
     func webViewDidFinishNavigation(webView target: WKWebView, navigation: WKNavigation?) {
+        guard isCurrentWebView(target) else { return }
+        let page = normalizedURL(target.url)
+        let approvedRoute = BridgeRecoveryGate.rendererRecoveryURL(
+            endpoint: lastBridgeEndpoint, lastRenderedURL: page
+        )
+        if rendererState == .loading {
+            guard let navigation, navigation === rendererNavigation else { return }
+            guard let page, page == approvedRoute else { failRendererRecovery(); return }
+            rendererNavigation = nil
+            rendererState = .healthy
+            lifecycleLogger.info("event=webcontent_recovered")
+            webViewRecoverySucceeded?()
+        }
+        guard rendererState == .healthy else { return }
+        rememberRenderedRoute(target)
+
         let webViewID = ObjectIdentifier(target)
         let navigationID = navigation.map(ObjectIdentifier.init)
         guard isCurrentWebView(target),
@@ -453,6 +620,11 @@ class Bridge {
 
     func webViewDidFailNavigation(webView target: WKWebView, navigation: WKNavigation?, error _: Error) {
         guard let navigation = navigation, isCurrentWebView(target), !appWasSuspended else { return }
+        if rendererState == .loading, navigation === rendererNavigation {
+            failRendererRecovery()
+            return
+        }
+        guard rendererState == .healthy else { return }
         let generation = recoveryGate.generation
         retryRecoveryNavigation(
             webView: target,
@@ -529,6 +701,7 @@ class Bridge {
         generation: UUID,
         webViewID: ObjectIdentifier,
         deadline: Date,
+        rendererRecovery: Bool = false,
         completion: @escaping (Bool) -> Void
     ) {
         guard recoveryGate.accepts(generation, webViewID: webViewID), !appWasSuspended,
@@ -541,7 +714,8 @@ class Bridge {
         )
         request.httpMethod = "HEAD"
 
-        URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in
+        let session = rendererRecovery ? rendererReadinessSession : URLSession.shared
+        session.dataTask(with: request) { [weak self] _, response, _ in
             let isReady = (response as? HTTPURLResponse).map { (200..<400).contains($0.statusCode) } ?? false
 
             DispatchQueue.main.async {
@@ -562,6 +736,7 @@ class Bridge {
                             generation: generation,
                             webViewID: webViewID,
                             deadline: deadline,
+                            rendererRecovery: rendererRecovery,
                             completion: completion
                         )
                     }
@@ -585,16 +760,6 @@ class Bridge {
                   self.recoveryGate.accepts(notificationGeneration), !self.appWasSuspended else { return }
             self.webViewRecoveryFailed?(message)
         }
-    }
-
-    private func queueWebViewRecreation(reason: String, generation: UUID) {
-        guard let recreateWebView = recreateWebView else {
-            finishRecoveryFailure("WebView recreation is unavailable", generation: generation)
-            return
-        }
-
-        guard recoveryGate.queueNavigation(reason: reason, generation: generation) else { return }
-        recreateWebView()
     }
 
     /// Inject JavaScript to reconnect the LiveView WebSocket.
@@ -767,7 +932,7 @@ class Bridge {
     /// Called from JavaScript via the `forceReconnect` message handler
     /// when the WebView detects an unrecoverable connection issue.
     func forceReconnect() {
-        guard !appWasSuspended else { return }
+        guard rendererState == .healthy, !appWasSuspended else { return }
         guard !isForceReconnectInProgress else {
             print("Bridge: forceReconnect skipped — already in progress")
             return
@@ -854,7 +1019,7 @@ class Bridge {
                           !self.appWasSuspended else { return }
 
                     guard isReady else {
-                        self.queueWebViewRecreation(reason: "force-reconnect", generation: generation)
+                        self.finishRecoveryFailure("The local endpoint did not become ready", generation: generation)
                         return
                     }
 

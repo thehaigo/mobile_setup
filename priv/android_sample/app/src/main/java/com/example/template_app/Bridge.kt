@@ -34,9 +34,11 @@ import androidx.core.net.toUri
 
 class Bridge(
     private val activity: ComponentActivity,
-    private var webview : WebView,
+    webview: WebView,
     private val launchPicker: (Intent) -> Unit
 ) {
+    private var currentWebView: WebView? = null
+    private var rendererRecovery = false
     private val applicationContext = activity.applicationContext
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
@@ -212,9 +214,8 @@ class Bridge(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun setWebView(_webview: WebView) {
-        if (webview !== _webview) recovery.detach(webview, lastURL)
-        webview = _webview
+    private fun setWebView(webview: WebView) {
+        currentWebView = webview
 
         val settings = webview.settings
         settings.setSupportMultipleWindows(true)
@@ -224,10 +225,6 @@ class Bridge(
         settings.allowContentAccess = true
         settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
         settings.useWideViewPort = true
-
-        if (lastURL.isNotBlank()) {
-            webview.post { webview.loadUrl(lastURL) }
-        }
 
         webview.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -270,6 +267,12 @@ class Bridge(
                 resultMsg.sendToTarget()
 
                 newWebView.webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        (view.parent as? android.view.ViewGroup)?.removeView(view)
+                        view.destroy()
+                        return true
+                    }
+
                     @Deprecated("Deprecated in Java")
                     override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
                         val intent = Intent(Intent.ACTION_VIEW, url.toUri())
@@ -339,12 +342,39 @@ class Bridge(
         return server.localPort
     }
 
-    fun suspendWebSocket() = recovery.suspend(webview, lastURL)
+    fun suspendWebSocket() {
+        if (!rendererRecovery) currentWebView?.let { recovery.suspend(it, lastURL) }
+    }
 
-    fun reconnectWebSocket() = recovery.resume(webview, lastURL)
+    fun reconnectWebSocket() {
+        if (!rendererRecovery) currentWebView?.let { recovery.resume(it, lastURL) }
+    }
+
+    fun renderedRoute(url: String): String? =
+        url.takeIf { RendererRoute.forEndpoint(lastURL, it) == it }
+
+    fun detachRenderer(view: WebView) {
+        if (currentWebView !== view) return
+        rendererRecovery = true
+        currentWebView = null
+        recovery.abandonRenderer()
+        // The callback belongs to the dead renderer; discard it without calling it.
+        filePathCallback = null
+    }
+
+    fun restoreRenderer(view: WebView, route: String?) {
+        setWebView(view)
+        RendererRoute.forEndpoint(lastURL, route)?.let(view::loadUrl)
+    }
+
+    fun rendererRestored() {
+        rendererRecovery = false
+    }
+
+    fun canRestoreRenderer(): Boolean = RendererRoute.forEndpoint(lastURL, null) != null
 
     fun onMainFrameNavigation(view: WebView) {
-        if (view === webview) recovery.detach(view, lastURL)
+        if (view === currentWebView && !rendererRecovery) recovery.detach(view, lastURL)
     }
 
     private fun handle(reader : DataInputStream, writer : DataOutputStream) {
@@ -382,7 +412,9 @@ class Bridge(
 
             if (method == ":loadURL") {
                 lastURL = args.getString(1)
-                webview.post { webview.loadUrl(lastURL) }
+                activity.runOnUiThread {
+                    if (!rendererRecovery) currentWebView?.loadUrl(lastURL)
+                }
 
             }
             if (method == ":launchDefaultBrowser") {
@@ -431,7 +463,8 @@ class Bridge(
     }
 
     fun dispose() {
-        recovery.dispose(webview, lastURL)
+        recovery.dispose(currentWebView.takeUnless { rendererRecovery }, lastURL)
+        currentWebView = null
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         pluginResultWriter.shutdownNow()

@@ -117,7 +117,7 @@ defmodule MobileSetup.IosTemplateTest do
 
     assert template =~ "@State private var canRetryRecovery = false"
     assert template =~ "Button(\"Retry Connection\")"
-    assert template =~ "bridge.forceReconnect()"
+    assert template =~ "bridge.retryWebViewRecovery()"
     assert template =~ "self.canRetryRecovery = true"
     assert template =~ "bridge.webViewRecoverySucceeded = {"
     assert template =~ "self.errorMessage = nil"

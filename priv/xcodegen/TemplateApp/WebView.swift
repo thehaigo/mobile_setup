@@ -14,6 +14,13 @@ import WebKit
 final class WebView: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     var webview: WKWebView
     var finish: ((WKWebView, WKNavigation?) -> Void)?
+    var allowRendererResponse: ((URLResponse) -> Bool)?
+    var allowRendererNavigation: ((URL?) -> Bool)?
+    private var provisionalNavigation: WKNavigation?
+    private var hasFinishedDocument = false
+    private var urlObservation: NSKeyValueObservation?
+    var sameDocumentURLChanged: ((WKWebView) -> Void)?
+    var processTerminated: ((WKWebView) -> Void)?
     var fail: ((WKWebView, WKNavigation?, Error) -> Void)?
     
     override init() {
@@ -88,6 +95,11 @@ final class WebView: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         
         webview.navigationDelegate = self
         webview.uiDelegate = self
+        urlObservation = webview.observe(\.url, options: [.new]) { [weak self] view, _ in
+            guard let self, self.hasFinishedDocument,
+                  self.provisionalNavigation == nil, !view.isLoading else { return }
+            self.sameDocumentURLChanged?(view)
+        }
     }
     
     func addScript(_ config: WKWebViewConfiguration, _ script: String) {
@@ -113,8 +125,16 @@ final class WebView: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         }
     }
     
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        provisionalNavigation = navigation
+    }
+
     func webView(_ webView: WKWebView,
                           didFinish navigation: WKNavigation!) {
+        if provisionalNavigation === navigation {
+            provisionalNavigation = nil
+            hasFinishedDocument = true
+        }
         if let fun = self.finish {
             fun(webView, navigation)
         }
@@ -123,15 +143,36 @@ final class WebView: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     func webView(_ webView: WKWebView,
                  didFail navigation: WKNavigation!,
                  withError error: Error) {
+        if provisionalNavigation === navigation { provisionalNavigation = nil }
         fail?(webView, navigation, error)
     }
 
     func webView(_ webView: WKWebView,
                  didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
+        if provisionalNavigation === navigation { provisionalNavigation = nil }
         fail?(webView, navigation, error)
     }
     
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let allowed = action.targetFrame?.isMainFrame == false ||
+            allowRendererNavigation?(action.request.url) != false
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let allowed = !response.isForMainFrame || allowRendererResponse?(response.response) != false
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        hasFinishedDocument = false
+        provisionalNavigation = nil
+        processTerminated?(webView)
+    }
+
     // MARK: - WKUIDelegate (JS alert / confirm / prompt)
 
     func webView(_ webView: WKWebView,

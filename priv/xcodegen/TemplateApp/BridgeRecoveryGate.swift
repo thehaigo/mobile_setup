@@ -44,6 +44,26 @@ struct BridgeRecoveryGate {
             currentDocument.port == announcedEndpoint.port
     }
 
+    /// Only an already-rendered page from the current embedded endpoint is resumable.
+    /// This returns a URL for a new GET, not a stored navigation request or form.
+    static func rendererRecoveryURL(endpoint: URL?, lastRenderedURL: URL?) -> URL? {
+        func localOrigin(_ url: URL) -> (String, String, Int)? {
+            guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host?.lowercased(), ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host),
+                  url.user == nil, url.password == nil else { return nil }
+            let port = url.port ?? (scheme == "https" ? 443 : 80)
+            guard (1...65535).contains(port) else { return nil }
+            return (scheme, host, port)
+        }
+
+        guard let endpoint, let origin = localOrigin(endpoint) else { return nil }
+        if let lastRenderedURL, let renderedOrigin = localOrigin(lastRenderedURL),
+           renderedOrigin == origin {
+            return lastRenderedURL
+        }
+        return endpoint
+    }
+
     mutating func queueNavigation(
         reason: String,
         generation candidate: UUID,
