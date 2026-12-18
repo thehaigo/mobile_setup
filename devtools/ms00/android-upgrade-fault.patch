@@ -1,0 +1,10 @@
+--- a/native/android/app/src/main/java/com/example/msbaseline/Bridge.kt
++++ b/native/android/app/src/main/java/com/example/msbaseline/Bridge.kt
+@@ -116,4 +116,7 @@
+             // Delete old build if new is installed
+             if (doneFile.exists() && doneFile.readText() != lastUpdateTime) {
+                 File(releaseDir).deleteRecursively()
++                check(!doneFile.exists())
++                Log.i("MsBaselineUpgrade", "MS_BASELINE_AFTER_OLD_RELEASE_REMOVED")
++                Thread.sleep(45_000)
+             }

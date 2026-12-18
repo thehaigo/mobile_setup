@@ -1,0 +1,17 @@
+--- a/native/ios/MsBaseline/Bridge.swift
++++ b/native/ios/MsBaseline/Bridge.swift
+@@ -181,6 +181,14 @@
+             },
+             unzip: {
+                 DesktopStartupTimeline.mark(.appUnzipStarted)
++                #if targetEnvironment(simulator)
++                if ProcessInfo.processInfo.environment["MS_BASELINE_PAUSE_EXTRACT"] == "1" {
++                    let state = extractionDecision == .versionMismatch ? "upgrade" : "not-upgrade"
++                    let marker = self.home.appendingPathComponent("baseline-extract-paused")
++                    try state.write(to: marker, atomically: true, encoding: .utf8)
++                    Thread.sleep(forTimeInterval: 45)
++                }
++                #endif
+                 try unzipApp(dest: appdir)
+                 DesktopStartupTimeline.mark(.appUnzipCompleted)
+             },

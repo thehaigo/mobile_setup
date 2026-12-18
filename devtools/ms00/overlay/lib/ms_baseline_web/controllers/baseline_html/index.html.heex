@@ -1,0 +1,10 @@
+<Layouts.app flash={@flash}>
+  <h1>MobileSetup SQLite baseline V2</h1>
+  <.form for={%{}} action={~p"/baseline"} method="post">
+    <.input type="text" name="entry" value="" label="Entry" maxlength="160" required />
+    <.button>Save</.button>
+  </.form>
+  <ul id="baseline-entries">
+    <li :for={entry <- @entries}>{entry}</li>
+  </ul>
+</Layouts.app>
